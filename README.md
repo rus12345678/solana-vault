@@ -1,94 +1,59 @@
-# Simple Vault — Week 9: Депозит и выпуск share-токенов через CPI
+# Simple Vault — Week 10: Вывод средств (Withdraw) и сжигание долей через CPI
 
 Учебный смарт-контракт на фреймворке **Anchor 0.31.1** для блокчейна **Solana**.
 Проект реализует децентрализованное хранилище (Vault) с выпуском share-токенов и интеграцией с AMM Raydium CLMM.
 
 ---
 
-## Неделя 9: Механика депозита и выпуск долей (Share Tokens)
+## Неделя 10: Механика вывода (Withdraw) и аудит CPI
 
-На 9-й неделе в контракт добавляется ключевой функционал приема пользовательских средств:
-1. Инструкция `deposit` — внесение SPL-токенов в хранилище.
-2. Математика расчета долей (Shares) в зависимости от текущего состояния пула.
-3. Межпрограммные вызовы (Cross-Program Invocation, CPI) в стандартную программу токенов `spl-token` (`transfer` и `mint_to`).
-
----
-
-## Математическая модель распределения долей
-
-### Формула расчета Shares
-Хранилище функционирует по модели взаимного фонда (tokenized vault / ERC-4626 standard concept). При внесении `amount` базовых токенов пользователь получает взамен share-токены:
-
-1. **Первый депозит (First Deposit):**
-   Когда хранилище пусто (`total_shares == 0 || total_tokens == 0`), устанавливается базовое соотношение 1:1:
-   $$\text{shares} = \text{amount}$$
-
-2. **Последующие депозиты (Subsequent Deposits):**
-   Доля пользователя рассчитывается строго пропорционально его вкладу относительно текущего пула:
-   $$\text{shares} = \left\lfloor \frac{\text{amount} \times \text{total\_shares}}{\text{total\_tokens}} \right\rfloor$$
-
-Вычисления выполняются с предварительным приведением типов к `u128` во избежание переполнения (`checked_mul`, `checked_div`).
+На 10-й неделе реализуется обратная операция к депозиту — вывод базовых активов из хранилища:
+1. Инструкция `withdraw` — возврат долей (shares) в обмен на причитающуюся часть активов пула.
+2. Сжигание share-токенов через `token::burn`.
+3. Перевод токенов из хранилища пользователю через `token::transfer` с подписью `vault_state` PDA.
+4. Архитектурный разбор **Inner Instructions (Внутренних инструкций)** в экосистеме Solana и их отображение в Explorer.
 
 ---
 
-## Почему поздний вкладчик получает меньше shares при наличии прибыли?
+## Математика вывода средств
 
-### Экономика стоимости доли (Share Price)
-Стоимость одной доли в базовых токенах определяется как:
-$$\text{Share Price} = \frac{\text{total\_tokens}}{\text{total\_shares}}$$
+При выводе пользователь погашает `shares_amount` долей и получает базовые токены по формуле:
 
-- **Стартовое состояние:**
-  - Вкладчик A вносит 100 токенов в пустой vault.
-  - Ему выпускается 100 shares.
-  - Баланс vault: `total_tokens = 100`, `total_shares = 100`.
-  - Цена 1 share = $100 / 100 = 1.0$ токена.
+$$\text{tokens\_out} = \left\lfloor \frac{\text{shares\_amount} \times \text{total\_tokens}}{\text{total\_shares}} \right\rfloor$$
 
-- **Vault зарабатывает прибыль (Yield / Trading Fees):**
-  - Например, хранилище заработало 50 токенов (комиссии AMM, арбитраж, доход стратегии).
-  - Теперь в vault: `total_tokens = 150`, а количество выпущенных долей не изменилось: `total_shares = 100`.
-  - Новая цена 1 share:
-    $$\text{Share Price} = \frac{150}{100} = 1.5 \text{ токена}$$
-
-- **Приходит поздний вкладчик B с депозитом 60 токенов:**
-  - По формуле:
-    $$\text{shares}_B = \frac{60 \times 100}{150} = 40 \text{ shares}$$
-  - Если бы вкладчик B получил 60 shares (1:1), он мгновенно размыл бы накопленную прибыль вкладчика A!
-  - При честном расчете:
-    - Всего токенов становится: $150 + 60 = 210$.
-    - Всего долей становится: $100 + 40 = 140$.
-    - Доля вкладчика A: $100 / 140 = 71.43\% \implies 0.7143 \times 210 = 150$ токенов (его стартовые $100$ + заработанные $50$).
-    - Доля вкладчика B: $40 / 140 = 28.57\% \implies 0.2857 \times 210 = 60$ токенов (ровно то, что он внес).
-
-**Вывод:** рост стоимости доли отражает капитализацию прибыли внутри хранилища. Поздний вкладчик «покупает» долю по возросшей цене, что гарантирует полную защиту капитала и дохода ранних инвесторов.
+### Ключевые свойства формулы:
+- Если хранилище не имело прибыли (цена 1:1), 1 share возвращает ровно 1 токен.
+- Если хранилище получило доходность (`total_tokens > total_shares`), каждая доля стоит дороже 1 токена. Вкладчик забирает свое первоначальное тело депозита плюс пропорциональную долю заработанной прибыли.
+- Защита от деления на ноль: контракт проверяет `require!(vault.total_shares > 0, VaultError::VaultEmpty)`.
+- Защита от нулевого вывода: `require!(tokens_out > 0, VaultError::WithdrawTooSmall)`.
 
 ---
 
-## Межпрограммные вызовы (CPI) в инструкции `deposit`
+## Межпрограммные вызовы (CPI) в инструкции `withdraw`
 
-Депозит включает два последовательных атомарных CPI-вызова:
+Операция вывода состоит из двух атомарных межпрограммных вызовов в программу `spl-token`:
 
-### 1. Перевод токенов от пользователя в Vault (`token::transfer`)
-Пользователь переводит свои токены на адрес `vault_token_account`.
-- **Программа:** `spl-token`
-- **Подписант:** сам пользователь (`user`), выступающий authority для `user_token_account`.
+### 1. Сжигание share-токенов пользователя (`token::burn`)
+Пользователь сжигает свои доли.
+- **Подписант:** сам пользователь (`user`), так как он является владельцем `user_share_account`.
 - **Код Anchor:**
   ```rust
-  token::transfer(
+  token::burn(
       CpiContext::new(
           ctx.accounts.token_program.to_account_info(),
-          Transfer {
-              from: ctx.accounts.user_token_account.to_account_info(),
-              to: ctx.accounts.vault_token_account.to_account_info(),
+          Burn {
+              mint: ctx.accounts.share_mint.to_account_info(),
+              from: ctx.accounts.user_share_account.to_account_info(),
               authority: ctx.accounts.user.to_account_info(),
           },
       ),
-      amount,
+      shares_amount,
   )?;
   ```
 
-### 2. Чеканка share-токенов (`token::mint_to`) с подписью PDA сидами
-Поскольку `mint_authority` для `share_mint` принадлежит `vault_state` PDA (у которого нет приватного ключа), вызов осуществляется «с подписью сидами» (`invoke_signed`):
-- **Сиды:**
+### 2. Перевод базовых токенов из Vault пользователю (`token::transfer`)
+Токены переводятся из `vault_token_account` на адрес `user_token_account`.
+- **Подписант:** `vault_state` PDA. У него нет закрытого ключа, поэтому подписание выполняется смарт-контрактом с помощью seeds (`invoke_signed` / `new_with_signer`):
   ```rust
   let token_mint_key = ctx.accounts.vault_state.token_mint;
   let seeds = &[
@@ -97,33 +62,58 @@ $$\text{Share Price} = \frac{\text{total\_tokens}}{\text{total\_shares}}$$
       &[ctx.accounts.vault_state.bump],
   ];
   let signer = &[&seeds[..]];
-  ```
-- **Код Anchor:**
-  ```rust
-  token::mint_to(
+
+  token::transfer(
       CpiContext::new_with_signer(
           ctx.accounts.token_program.to_account_info(),
-          MintTo {
-              mint: ctx.accounts.share_mint.to_account_info(),
-              to: ctx.accounts.user_share_account.to_account_info(),
+          Transfer {
+              from: ctx.accounts.vault_token_account.to_account_info(),
+              to: ctx.accounts.user_token_account.to_account_info(),
               authority: ctx.accounts.vault_state.to_account_info(),
           },
           signer,
       ),
-      shares,
+      tokens_out,
   )?;
   ```
 
 ### 3. Обновление состояния
-После успешных переводов обновляются глобальные счетчики `total_tokens` и `total_shares` в `VaultState`, а также персональные показатели `deposited` и `shares` в `UserCard`.
+- `vault.total_tokens = vault.total_tokens - tokens_out`
+- `vault.total_shares = vault.total_shares - shares_amount`
+- В карточке пользователя `UserCard` значения уменьшаются с использованием безопасного `saturating_sub`, что предотвращает панику при частичной передаче долей третьим лицам.
 
 ---
 
-## Тестирование депозита (`tests/vault.ts`)
+## Что такое Inner Instructions в Solana Explorer?
 
-Тесты покрывают следующие сценарии:
-- Вкладчик A вносит 100 токенов $\implies$ получает 100 shares (1:1).
-- Вкладчик B вносит 50 токенов $\implies$ получает 50 shares.
-- Проверка суммарного баланса хранилища (150 токенов и 150 shares).
-- Попытка внести депозит без предварительного создания карточки (`create_user_card`) отклоняется.
-- Попытка внести нулевой депозит (`amount == 0`) отклоняется с ошибкой `VaultError::ZeroAmount`.
+### Концепция и механизм работы
+В отличие от EVM-сетей (где внутренние вызовы контрактов не всегда явно структурированы в базовых транзакциях), в архитектуре Solana каждый вызов **CPI (Cross-Program Invocation)** строго протоколируется рантаймом:
+
+1. **Top-Level Instruction (Инструкция верхнего уровня):**
+   Это инструкция, отправленная клиентом (кошельком). В нашем случае:
+   `Program: SimpleVault -> Instruction: Withdraw`
+2. **Inner Instructions (Внутренние / Вложенные инструкции):**
+   Когда контракт `SimpleVault` внутри вызова `withdraw` вызывает `Token Program` через CPI, эти дочерние вызовы регистрируются в метаданных транзакции как `innerInstructions`.
+
+### Как это выглядит в Solana Explorer:
+```
+#1 SimpleVault: withdraw
+  ├── #1.1 Token Program: burn (User сжигает 50 Shares)
+  └── #1.2 Token Program: transfer (Vault PDA отправляет 50 Tokens пользователю)
+```
+
+### Практическое значение Inner Instructions:
+- **Полная прозрачность и аудит:** в обозревателе блоков (Solana Explorer, Solscan) любой пользователь может развернуть дерево транзакции и увидеть, какие именно программы вызывались, какие аккаунты дебетовались/кредитовались и с какими параметрами.
+- **Индексация данных:** индексаторы (Helius, Triton, The Graph) разбирают Inner Instructions для фиксации трансферов токенов, сжиганий и изменений балансов.
+- **Атомарность:** если хотя бы одна из внутренних инструкций завершится с ошибкой (например, у пользователя недостаточно токенов для сжигания или у хранилища не хватает ликвидности), вся транзакция, включая инструкцию верхнего уровня, откатывается (`revert`).
+
+---
+
+## Тестирование вывода (`tests/vault.ts`)
+
+Набор тестов проверяет:
+- Вкладчик A выводит 50 shares $\implies$ баланс токенов увеличивается на 50, в vault остается 100 токенов и 100 shares.
+- Вкладчик B выводит все свои доли $\implies$ доли полностью сжигаются (0 shares), токены возвращаются в полном объеме.
+- Попытка вывести нулевую сумму (`shares == 0`) отклоняется (`VaultError::ZeroAmount`).
+- Попытка вывести больше долей, чем есть на балансе, отклоняется программой токенов (`insufficient funds`).
+- Попытка вывода пользователем без карточки отклоняется.
