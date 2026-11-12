@@ -125,7 +125,8 @@ pub mod simple_vault {
             .checked_mul(vault.total_tokens as u128)
             .and_then(|v| v.checked_div(vault.total_shares as u128))
             .and_then(|v| u64::try_from(v).ok())
-            .ok_or(VaultError::MathOverflow)?;
+            .ok_or(VaultError::MathOverflow)?
+        };
         require!(tokens_out > 0, VaultError::WithdrawTooSmall);
 
         // 1. Сжигаем shares пользователя (подписывает сам пользователь)
@@ -209,6 +210,21 @@ pub mod simple_vault {
         amount_1_min: u64,
     ) -> Result<()> {
         instructions::close_position::handler(ctx, amount_0_min, amount_1_min)
+    }
+
+    /// Инициализировать торговую стратегию Strategy PDA для Vault.
+    pub fn initialize_strategy(ctx: Context<InitializeStrategy>) -> Result<()> {
+        instructions::swap::handle_initialize_strategy(ctx)
+    }
+
+    /// Совершить обмен токенов хранилища через Raydium CLMM swap_v2 с контролем проскальзывания.
+    pub fn swap_tokens<'a, 'b, 'c: 'info, 'info>(
+        ctx: Context<'a, 'b, 'c, 'info, SwapTokens<'info>>,
+        amount_in: u64,
+        min_amount_out: u64,
+        sqrt_price_limit_x64: Option<u128>,
+    ) -> Result<()> {
+        instructions::swap::handle_swap_tokens(ctx, amount_in, min_amount_out, sqrt_price_limit_x64)
     }
 }
 
@@ -456,4 +472,10 @@ pub enum VaultError {
     Unauthorized,
     #[msg("tick_lower must be less than tick_upper")]
     InvalidTickRange,
+    #[msg("Invalid strategy account for this vault")]
+    InvalidStrategy,
+    #[msg("Strategy pool does not match")]
+    InvalidStrategyPool,
+    #[msg("Slippage tolerance exceeded")]
+    SlippageExceeded,
 }
