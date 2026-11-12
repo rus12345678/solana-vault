@@ -1,6 +1,9 @@
 use anchor_lang::prelude::*;
 use anchor_spl::token::{self, Burn, Mint, MintTo, Token, TokenAccount, Transfer};
 
+pub mod instructions;
+use instructions::*;
+
 declare_id!("EbojNUfh9Jk6dyZaaQAJWofbdnkvdxfQbeAPq6iWoHAu");
 
 #[program]
@@ -165,7 +168,6 @@ pub mod simple_vault {
         vault.total_tokens = vault.total_tokens.checked_sub(tokens_out).ok_or(VaultError::MathOverflow)?;
         vault.total_shares = vault.total_shares.checked_sub(shares_amount).ok_or(VaultError::MathOverflow)?;
 
-        // saturating: shares можно передать другому кошельку, тогда в карточке их может быть меньше
         let card = &mut ctx.accounts.user_card;
         card.deposited = card.deposited.saturating_sub(tokens_out);
         card.shares = card.shares.saturating_sub(shares_amount);
@@ -175,6 +177,38 @@ pub mod simple_vault {
             shares_amount, tokens_out, vault.total_tokens, vault.total_shares
         );
         Ok(())
+    }
+
+    /// Открыть позицию концентрированной ликвидности в Raydium CLMM через CPI.
+    pub fn open_raydium_position<'a, 'b, 'c: 'info, 'info>(
+        ctx: Context<'a, 'b, 'c, 'info, OpenRaydiumPosition<'info>>,
+        tick_lower_index: i32,
+        tick_upper_index: i32,
+        tick_array_lower_start_index: i32,
+        tick_array_upper_start_index: i32,
+        liquidity: u128,
+        amount_0_max: u64,
+        amount_1_max: u64,
+    ) -> Result<()> {
+        instructions::open_position::handler(
+            ctx,
+            tick_lower_index,
+            tick_upper_index,
+            tick_array_lower_start_index,
+            tick_array_upper_start_index,
+            liquidity,
+            amount_0_max,
+            amount_1_max,
+        )
+    }
+
+    /// Закрыть позицию концентрированной ликвидности в Raydium CLMM через CPI.
+    pub fn close_raydium_position<'a, 'b, 'c: 'info, 'info>(
+        ctx: Context<'a, 'b, 'c, 'info, CloseRaydiumPosition<'info>>,
+        amount_0_min: u64,
+        amount_1_min: u64,
+    ) -> Result<()> {
+        instructions::close_position::handler(ctx, amount_0_min, amount_1_min)
     }
 }
 
@@ -418,4 +452,8 @@ pub enum VaultError {
     WithdrawTooSmall,
     #[msg("Math overflow")]
     MathOverflow,
+    #[msg("Unauthorized: only admin can call this")]
+    Unauthorized,
+    #[msg("tick_lower must be less than tick_upper")]
+    InvalidTickRange,
 }

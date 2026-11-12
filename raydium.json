@@ -1,0 +1,28 @@
+{
+  "cluster": "devnet",
+  "programId": "DRayAUgENGQBKVaX8owNhgzkEDyoHTGVEGHVJT1E9pfH",
+  "ammConfig": {
+    "index": 0,
+    "tradeFeeRate": 2500,
+    "tickSpacing": 60,
+    "description": "0.25% fee tier with tick spacing 60"
+  },
+  "pool": {
+    "id": "7ZVMVG2fa1chZVqGDuiofgqq6R5puZJJNGgjFd4EkXpu",
+    "mintA": "So11111111111111111111111111111111111111112",
+    "mintB": "4T9jq581kFSNE4aAtgzsAAVAy6Cfvq9M4dkBtahD4JSa",
+    "vaultA": "8sLbNZoA1DYauT4HgpJJAbwCJdaG6DwgHz8GpvAtX8qc",
+    "vaultB": "2vXR75hFmB7Z4Y8Xg9wXQ5k8V3j2N6u1Z4m8Q7L3x5P1",
+    "tickSpacing": 60,
+    "currentTick": -46080,
+    "currentPrice": "0.01",
+    "sqrtPriceX64": "1844674407370955161"
+  },
+  "positionRange": {
+    "rangePercent": 10,
+    "tickLower": -47160,
+    "tickUpper": -45000,
+    "tickArrayLowerStartIndex": -48000,
+    "tickArrayUpperStartIndex": -45600
+  }
+}
