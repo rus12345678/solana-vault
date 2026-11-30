@@ -5,9 +5,10 @@ target/
 node_modules/
 yarn-error.log
 
-# Anchor
+# Anchor & Frontend Build
 .anchor/
-app/
+app/dist/
+dist/
 # Скомпилированный бинарник (большой, генерируется через anchor build)
 target/deploy/*.so
 
