@@ -20,15 +20,25 @@ pub mod simple_vault {
         vault.share_mint = ctx.accounts.share_mint.key();
         vault.total_tokens = 0;
         vault.total_shares = 0;
+        vault.paused = false;
         vault.bump = ctx.bumps.vault_state;
 
         msg!("Vault initialized for mint: {}", vault.token_mint);
         Ok(())
     }
 
+    /// Поставить vault на паузу или снять с неё (только admin).
+    pub fn set_paused(ctx: Context<SetPaused>, paused: bool) -> Result<()> {
+        ctx.accounts.vault_state.paused = paused;
+        msg!("Vault paused state updated: {}", paused);
+        Ok(())
+    }
+
     /// Создать личную «карточку» пользователя в vault.
     /// У каждого пользователя ровно одна карточка (PDA от vault + user).
     pub fn create_user_card(ctx: Context<CreateUserCard>) -> Result<()> {
+        require!(!ctx.accounts.vault_state.paused, VaultError::VaultPaused);
+
         let card = &mut ctx.accounts.user_card;
         card.vault = ctx.accounts.vault_state.key();
         card.owner = ctx.accounts.user.key();
@@ -45,6 +55,7 @@ pub mod simple_vault {
     ///   Последующие депозиты: shares = amount * total_shares / total_tokens
     pub fn deposit(ctx: Context<Deposit>, amount: u64) -> Result<()> {
         require!(amount > 0, VaultError::ZeroAmount);
+        require!(!ctx.accounts.vault_state.paused, VaultError::VaultPaused);
 
         let vault = &ctx.accounts.vault_state;
 
@@ -125,8 +136,7 @@ pub mod simple_vault {
             .checked_mul(vault.total_tokens as u128)
             .and_then(|v| v.checked_div(vault.total_shares as u128))
             .and_then(|v| u64::try_from(v).ok())
-            .ok_or(VaultError::MathOverflow)?
-        };
+            .ok_or(VaultError::MathOverflow)?;
         require!(tokens_out > 0, VaultError::WithdrawTooSmall);
 
         // 1. Сжигаем shares пользователя (подписывает сам пользователь)
@@ -226,6 +236,64 @@ pub mod simple_vault {
     ) -> Result<()> {
         instructions::swap::handle_swap_tokens(ctx, amount_in, min_amount_out, sqrt_price_limit_x64)
     }
+
+    /// Неделя 13: открыть CLMM-позицию vault в пуле стратегии (2 CPI: open empty + increase_liquidity_v2).
+    pub fn open_vault_position<'a, 'b, 'c: 'info, 'info>(
+        ctx: Context<'a, 'b, 'c, 'info, OpenVaultPosition<'info>>,
+        tick_lower_index: i32,
+        tick_upper_index: i32,
+        tick_array_lower_start_index: i32,
+        tick_array_upper_start_index: i32,
+        liquidity: u128,
+        amount_0_max: u64,
+        amount_1_max: u64,
+    ) -> Result<()> {
+        instructions::position_lifecycle::handle_open_vault_position(
+            ctx,
+            tick_lower_index,
+            tick_upper_index,
+            tick_array_lower_start_index,
+            tick_array_upper_start_index,
+            liquidity,
+            amount_0_max,
+            amount_1_max,
+        )
+    }
+
+    /// Неделя 13: добавить ликвидность в открытую позицию vault через CPI increase_liquidity_v2.
+    pub fn increase_vault_liquidity<'a, 'b, 'c: 'info, 'info>(
+        ctx: Context<'a, 'b, 'c, 'info, ManageVaultPosition<'info>>,
+        liquidity: u128,
+        amount_0_max: u64,
+        amount_1_max: u64,
+    ) -> Result<()> {
+        instructions::position_lifecycle::handle_increase_vault_liquidity(
+            ctx,
+            liquidity,
+            amount_0_max,
+            amount_1_max,
+        )
+    }
+
+    /// Неделя 13: собрать накопленные комиссии позиции в хранилища vault (decrease_liquidity_v2 с liquidity=0).
+    pub fn collect_vault_fees<'a, 'b, 'c: 'info, 'info>(
+        ctx: Context<'a, 'b, 'c, 'info, ManageVaultPosition<'info>>,
+    ) -> Result<()> {
+        instructions::position_lifecycle::handle_collect_vault_fees(ctx)
+    }
+
+    /// Неделя 13: вывести всю ликвидность со slippage-контролем и сжечь Position NFT (close_position).
+    pub fn close_vault_position<'a, 'b, 'c: 'info, 'info>(
+        ctx: Context<'a, 'b, 'c, 'info, ManageVaultPosition<'info>>,
+        amount_0_min: u64,
+        amount_1_min: u64,
+    ) -> Result<()> {
+        instructions::position_lifecycle::handle_close_vault_position(
+            ctx,
+            amount_0_min,
+            amount_1_min,
+        )
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -275,6 +343,19 @@ pub struct InitializeVault<'info> {
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
     pub rent: Sysvar<'info, Rent>,
+}
+
+#[derive(Accounts)]
+pub struct SetPaused<'info> {
+    #[account(
+        mut,
+        seeds = [b"vault", vault_state.token_mint.as_ref()],
+        bump = vault_state.bump,
+        constraint = vault_state.admin == admin.key() @ VaultError::Unauthorized,
+    )]
+    pub vault_state: Account<'info, VaultState>,
+
+    pub admin: Signer<'info>,
 }
 
 #[derive(Accounts)]
@@ -430,22 +511,23 @@ pub struct VaultState {
     pub share_mint: Pubkey,          // 32 — mint для shares
     pub total_tokens: u64,           // 8  — всего токенов в vault
     pub total_shares: u64,           // 8  — всего выпущено shares
+    pub paused: bool,                // 1  — пауза для новых депозитов/карточек
     pub bump: u8,                    // 1
 }
 
 impl VaultState {
-    pub const LEN: usize = 8 + 32 + 32 + 32 + 32 + 8 + 8 + 1;
+    pub const LEN: usize = 8 + 32 + 32 + 32 + 32 + 8 + 8 + 1 + 1;
 }
 
 /// Карточка пользователя в vault.
 #[account]
 #[derive(Default)]
 pub struct UserCard {
-    pub vault: Pubkey, // 32 — к какому vault относится
-    pub owner: Pubkey, // 32 — владелец карточки
+    pub vault: Pubkey,  // 32 — к какому vault относится
+    pub owner: Pubkey,  // 32 — владелец карточки
     pub deposited: u64, // 8 — сколько токенов внёс пользователь
     pub shares: u64,    // 8 — сколько shares у пользователя
-    pub bump: u8,      // 1
+    pub bump: u8,       // 1
 }
 
 impl UserCard {
@@ -478,4 +560,16 @@ pub enum VaultError {
     InvalidStrategyPool,
     #[msg("Slippage tolerance exceeded")]
     SlippageExceeded,
+    #[msg("Vault is currently paused")]
+    VaultPaused,
+    #[msg("Operations are allowed only on the strategy pool")]
+    WrongPool,
+    #[msg("Token accounts must belong to the vault PDA storages")]
+    NotVaultStorage,
+    #[msg("A CLMM position is already open for this vault")]
+    PositionAlreadyOpen,
+    #[msg("No open CLMM position found for this vault")]
+    NoOpenPosition,
+    #[msg("Position NFT mint does not match PositionGuard")]
+    PositionMintMismatch,
 }

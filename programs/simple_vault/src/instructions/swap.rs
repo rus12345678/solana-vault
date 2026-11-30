@@ -1,8 +1,12 @@
 use anchor_lang::prelude::*;
+use anchor_spl::memo::Memo;
 use anchor_spl::token::Token;
 use anchor_spl::token_2022::Token2022;
 use anchor_spl::token_interface::{self, Approve, Mint, Revoke, TokenAccount};
-use raydium_clmm_cpi::{cpi, states::PoolState};
+use raydium_clmm_cpi::{
+    cpi,
+    states::{AmmConfig, ObservationState, PoolState},
+};
 
 use crate::VaultState;
 
@@ -96,6 +100,7 @@ pub struct SwapTokens<'info> {
     pub vault_destination_token_account: InterfaceAccount<'info, TokenAccount>,
 
     // ─── Raydium CLMM CPI Accounts ───────────────────────────────────────
+    pub amm_config: Box<Account<'info, AmmConfig>>,
 
     #[account(mut)]
     pub pool_state: AccountLoader<'info, PoolState>,
@@ -107,6 +112,9 @@ pub struct SwapTokens<'info> {
     /// Токен-аккаунт пула для output токена
     #[account(mut)]
     pub output_vault: InterfaceAccount<'info, TokenAccount>,
+
+    #[account(mut)]
+    pub observation_state: AccountLoader<'info, ObservationState>,
 
     /// Входной токен минт
     pub input_vault_mint: InterfaceAccount<'info, Mint>,
@@ -120,6 +128,7 @@ pub struct SwapTokens<'info> {
 
     pub token_program: Program<'info, Token>,
     pub token_program_2022: Program<'info, Token2022>,
+    pub memo_program: Program<'info, Memo>,
 }
 
 pub fn handle_initialize_strategy(
@@ -172,17 +181,16 @@ pub fn handle_swap_tokens<'a, 'b, 'c: 'info, 'info>(
     // 2. Формируем структуру аккаунтов для CPI в Raydium CLMM swap_v2
     let cpi_accounts = cpi::accounts::SwapSingleV2 {
         payer: ctx.accounts.admin.to_account_info(),
-        amm_config: ctx.accounts.pool_state.to_account_info(),
+        amm_config: ctx.accounts.amm_config.to_account_info(),
         pool_state: ctx.accounts.pool_state.to_account_info(),
         input_token_account: ctx.accounts.vault_source_token_account.to_account_info(),
         output_token_account: ctx.accounts.vault_destination_token_account.to_account_info(),
         input_vault: ctx.accounts.input_vault.to_account_info(),
         output_vault: ctx.accounts.output_vault.to_account_info(),
-        tick_array: ctx.accounts.input_vault.to_account_info(),
-        observation_state: ctx.accounts.output_vault.to_account_info(),
+        observation_state: ctx.accounts.observation_state.to_account_info(),
         token_program: ctx.accounts.token_program.to_account_info(),
         token_program_2022: ctx.accounts.token_program_2022.to_account_info(),
-        memo_program: ctx.accounts.token_program.to_account_info(),
+        memo_program: ctx.accounts.memo_program.to_account_info(),
         input_vault_mint: ctx.accounts.input_vault_mint.to_account_info(),
         output_vault_mint: ctx.accounts.output_vault_mint.to_account_info(),
     };
