@@ -168,10 +168,75 @@ async function main() {
   console.log(`PositionGuard PDA:  ${pdas.positionGuardPDA.toBase58()}`);
   console.log(`Range ticks (±10%): [${range.tickLower}, ${range.tickUpper}] (spacing=${tickSpacing})`);
 
+  async function buildManageAccountsForActivePosition() {
+    const guardState = await program.account.positionGuard.fetch(pdas.positionGuardPDA);
+    if (!guardState.isOpen) {
+      return null;
+    }
+    const activeNftMint = guardState.positionNftMint;
+    const activePersonalPosition = PublicKey.findProgramAddressSync(
+      [Buffer.from("position"), activeNftMint.toBuffer()],
+      RAYDIUM_CLMM_DEVNET
+    )[0];
+    const activeNftAccount = await getAssociatedTokenAddress(
+      activeNftMint,
+      pdas.vaultStatePDA,
+      true,
+      TOKEN_2022_PROGRAM_ID
+    );
+
+    const activeLowerStart = getTickArrayStartIndex(guardState.tickLower, tickSpacing);
+    const activeUpperStart = getTickArrayStartIndex(guardState.tickUpper, tickSpacing);
+
+    return {
+      admin: wallet.publicKey,
+      vaultState: pdas.vaultStatePDA,
+      strategyState: pdas.strategyPDA,
+      positionGuard: pdas.positionGuardPDA,
+      vaultTokenAccount0: vaultSecondStorage,
+      vaultTokenAccount1: pdas.vaultTokenAccountPDA,
+      poolState,
+      positionNftMint: activeNftMint,
+      positionNftAccount: activeNftAccount,
+      personalPosition: activePersonalPosition,
+      tokenVault0,
+      tokenVault1,
+      tickArrayLower: deriveTickArrayPda(poolState, activeLowerStart),
+      tickArrayUpper: deriveTickArrayPda(poolState, activeUpperStart),
+      vault0Mint: mintA,
+      vault1Mint: mintB,
+      clmmProgram: RAYDIUM_CLMM_DEVNET,
+      tokenProgram: TOKEN_PROGRAM_ID,
+      tokenProgram2022: TOKEN_2022_PROGRAM_ID,
+      memoProgram: MEMO_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
+    };
+  }
+
   if (action === "open" || action === "rebalance") {
     if (action === "rebalance") {
-      console.log("1/3 Сбор комиссий и закрытие устаревшего диапазона...");
+      console.log("1/3 Проверка открытой позиции для сбора комиссий и закрытия...");
+      const existingAccounts = await buildManageAccountsForActivePosition();
+      if (existingAccounts) {
+        const collectTx = await program.methods
+          .collectVaultFees()
+          .accountsPartial(existingAccounts)
+          .signers([wallet])
+          .rpc();
+        console.log(`   ✓ Комиссии собраны: ${collectTx}`);
+
+        const closeTx = await program.methods
+          .closeVaultPosition(new BN(0), new BN(0))
+          .accountsPartial(existingAccounts)
+          .signers([wallet])
+          .rpc();
+        console.log(`   ✓ Старая позиция закрыта: ${closeTx}`);
+      } else {
+        console.log("   Активной позиции не найдено, открываем новый диапазон.");
+      }
+      console.log("2/3 Открытие новой позиции в диапазоне ±10%...");
     }
+
     const max0 = new BN(new Decimal(0.05).mul(1e9).floor().toString());
     const max1 = new BN(new Decimal(5).mul(1e6).floor().toString());
 
@@ -220,43 +285,10 @@ async function main() {
     return;
   }
 
-  // Для increase / collect / close читаем активный NFT из PositionGuard
-  const guardState = await program.account.positionGuard.fetch(pdas.positionGuardPDA);
-  const activeNftMint = guardState.positionNftMint;
-  const activePersonalPosition = PublicKey.findProgramAddressSync(
-    [Buffer.from("position"), activeNftMint.toBuffer()],
-    RAYDIUM_CLMM_DEVNET
-  )[0];
-  const activeNftAccount = await getAssociatedTokenAddress(
-    activeNftMint,
-    pdas.vaultStatePDA,
-    true,
-    TOKEN_2022_PROGRAM_ID
-  );
-
-  const manageAccounts = {
-    admin: wallet.publicKey,
-    vaultState: pdas.vaultStatePDA,
-    strategyState: pdas.strategyPDA,
-    positionGuard: pdas.positionGuardPDA,
-    vaultTokenAccount0: vaultSecondStorage,
-    vaultTokenAccount1: pdas.vaultTokenAccountPDA,
-    poolState,
-    positionNftMint: activeNftMint,
-    positionNftAccount: activeNftAccount,
-    personalPosition: activePersonalPosition,
-    tokenVault0,
-    tokenVault1,
-    tickArrayLower,
-    tickArrayUpper,
-    vault0Mint: mintA,
-    vault1Mint: mintB,
-    clmmProgram: RAYDIUM_CLMM_DEVNET,
-    tokenProgram: TOKEN_PROGRAM_ID,
-    tokenProgram2022: TOKEN_2022_PROGRAM_ID,
-    memoProgram: MEMO_PROGRAM_ID,
-    systemProgram: SystemProgram.programId,
-  };
+  const manageAccounts = await buildManageAccountsForActivePosition();
+  if (!manageAccounts) {
+    throw new Error("Открытая позиция не найдена в PositionGuard PDA.");
+  }
 
   if (action === "increase") {
     const tx = await program.methods

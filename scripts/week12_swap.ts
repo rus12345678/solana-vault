@@ -27,6 +27,7 @@ import Decimal from "decimal.js";
 import { SimpleVault } from "../target/types/simple_vault";
 
 const RAYDIUM_CLMM_DEVNET = new PublicKey("DRayAUgENGQBKVaX8owNhgzkEDyoHTGVEGHVJT1E9pfH");
+const MEMO_PROGRAM_ID = new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
 
 function loadWallet(): Keypair {
   const home = process.env.HOME || process.env.USERPROFILE || "";
@@ -60,6 +61,8 @@ async function main() {
   const tokenMint = new PublicKey(raydiumConfig.tokens?.mintB || raydiumConfig.pool?.mintB);
   const targetMint = new PublicKey(raydiumConfig.tokens?.mintA || raydiumConfig.pool?.mintA);
   const poolState = new PublicKey(raydiumConfig.pool?.id || "7ZVMVG2fa1chZVqGDuiofgqq6R5puZJJNGgjFd4EkXpu");
+  const poolVaultIn = new PublicKey(raydiumConfig.pool?.vaultB || tokenMint.toBase58());
+  const poolVaultOut = new PublicKey(raydiumConfig.pool?.vaultA || targetMint.toBase58());
 
   // 1. Деривация PDA
   const [vaultStatePDA] = PublicKey.findProgramAddressSync(
@@ -73,6 +76,17 @@ async function main() {
   const [vaultSourceTokenAccount] = PublicKey.findProgramAddressSync(
     [Buffer.from("vault_tokens"), tokenMint.toBuffer()],
     program.programId
+  );
+
+  const ammConfigIndex = Buffer.alloc(2);
+  ammConfigIndex.writeUInt16BE(Number(raydiumConfig.ammConfig?.index ?? 0), 0);
+  const [ammConfigPDA] = PublicKey.findProgramAddressSync(
+    [Buffer.from("amm_config"), ammConfigIndex],
+    RAYDIUM_CLMM_DEVNET
+  );
+  const [observationStatePDA] = PublicKey.findProgramAddressSync(
+    [Buffer.from("observation"), poolState.toBuffer()],
+    RAYDIUM_CLMM_DEVNET
   );
 
   console.log(`Vault State PDA: ${vaultStatePDA.toBase58()}`);
@@ -108,14 +122,17 @@ async function main() {
         strategyState: strategyPDA,
         vaultSourceTokenAccount: vaultSourceTokenAccount,
         vaultDestinationTokenAccount: vaultDestinationTokenAccount,
+        ammConfig: ammConfigPDA,
         poolState: poolState,
-        inputVault: vaultSourceTokenAccount,
-        outputVault: vaultDestinationTokenAccount,
+        inputVault: poolVaultIn,
+        outputVault: poolVaultOut,
+        observationState: observationStatePDA,
         inputVaultMint: tokenMint,
         outputVaultMint: targetMint,
         clmmProgram: RAYDIUM_CLMM_DEVNET,
         tokenProgram: TOKEN_PROGRAM_ID,
         tokenProgram2022: TOKEN_2022_PROGRAM_ID,
+        memoProgram: MEMO_PROGRAM_ID,
       })
       .signers([wallet])
       .rpc();
